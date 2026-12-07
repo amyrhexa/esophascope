@@ -36,7 +36,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --group dev
+          uv sync --frozen --group dev
 
       - name: Build executable
         shell: pwsh
@@ -59,7 +59,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Join-Path $PWD 'dist\esophascope.exe'
-          $process = Start-Process -FilePath $exe -ArgumentList '--help' -Wait -PassThru
+          $process = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "Executable smoke test failed: exit code $($process.ExitCode)"
           }

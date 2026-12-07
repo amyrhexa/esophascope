@@ -113,11 +113,10 @@ EOE_DIAGNOSTIC_HOTSPOT_THRESHOLD = 15
 
 CENTROID_MATCH_TOLERANCE_UM = 7.0
 BASE_TENSOR_EXTRACTION_CONFIDENCE = 0.10
-DEFAULT_OPERATIONAL_CONFIDENCE = 0.30
+DEFAULT_OPERATIONAL_CONFIDENCE = 0.44
 SLIDE_NMS_IOU_THRESHOLD = 0.45
-# Per-patch NMS settings matching the Ultralytics predict() defaults that
-# produced the original results (iou=0.7, max_det=300).
-PATCH_NMS_IOU_THRESHOLD = 1.0
+# Per-patch NMS settings matching the Ultralytics predict() defaults (iou=0.7, max_det=300).
+PATCH_NMS_IOU_THRESHOLD = 0.7
 PATCH_MAX_DETECTIONS = 300
 PATCH_STRIDE_OVERLAP_RATIO = 0.20
 TISSUE_COVERAGE_MINIMUM_FRACTION = 0.05
@@ -163,7 +162,7 @@ COLOR_HOTSPOT_BOUNDARY = "#D97706"
 
 
 def resource_path(relative: str) -> Path:
-    """Resolves a bundled asset for both source runs and PyInstaller builds."""
+    """Resolves a bundled asset for both source runs and frozen builds."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base / relative
 
@@ -1063,7 +1062,7 @@ def serialize_qupath_geojson(
     if diagnostic_field is not None:
         cx, cy = diagnostic_field.center_px
         r = diagnostic_field.radius_px
-        angles = np.linspace(0, 2 * math.pi, 36)
+        angles = np.linspace(0, 2 * math.pi, 36, endpoint=False)
         circular_boundary = [
             [round(cx + r * math.cos(theta), 2), round(cy + r * math.sin(theta), 2)]
             for theta in angles
@@ -2427,7 +2426,7 @@ class EsophaInferenceWorker(QObject):
 
     progress_updated = Signal(int, int, int)
     status_updated = Signal(str)
-    inference_finished = Signal(object, object)
+    inference_finished = Signal(object)
     inference_cancelled = Signal()
     inference_failed = Signal(str)
     worker_finished = Signal()
@@ -2582,8 +2581,7 @@ class EsophaInferenceWorker(QObject):
                 )
             del boxes_np, scores_np, retained
 
-            hotspot = identify_peak_diagnostic_hpf(cells, spec.mpp_x, spec.mpp_y)
-            self.inference_finished.emit(cells, hotspot)
+            self.inference_finished.emit(cells)
 
         except (
             RuntimeError,
@@ -3518,12 +3516,9 @@ class EsophaScopeWindow(QMainWindow):
         pct = (current / max(1, total)) * 100.0
         self._lbl_progress_detail.setText(f"{current:,} / {total:,} ({pct:.1f}%)")
 
-    @Slot(object, object)
-    def _on_inference_finished(
-        self, cells: list[EosinophilCell], hotspot: DiagnosticFieldSummary | None
-    ) -> None:
+    @Slot(object)
+    def _on_inference_finished(self, cells: list[EosinophilCell]) -> None:
         self._all_cells = cells
-        self._hotspot = hotspot
         self._apply_confidence_filtering()
         self._transition_state(
             WorkbenchOperationalState.COMPLETED,
@@ -3591,7 +3586,7 @@ class EsophaScopeWindow(QMainWindow):
         is_true_positive: list[bool] = []
 
         for pt in pred_pts:
-            distances, candidates = gt_kdtree.query(pt, k=min(6, gt_count))
+            distances, candidates = gt_kdtree.query(pt, k=min(10, gt_count))
             d_list = [float(d) for d in np.atleast_1d(distances)]
             c_list = [int(c) for c in np.atleast_1d(candidates)]
 
@@ -3737,9 +3732,7 @@ class EsophaScopeWindow(QMainWindow):
     def _log_status(self, message: str) -> None:
         """Appends timestamped diagnostic message to the bottom console log."""
         timestamp = (
-            datetime.datetime.now(tz=datetime.timezone.utc)
-            .astimezone()
-            .strftime("%H:%M:%S")
+            datetime.datetime.now(tz=datetime.UTC).astimezone().strftime("%H:%M:%S")
         )
         self._lbl_status_msg.setText(f"[{timestamp}] {message}")
 
@@ -3858,6 +3851,24 @@ def announce_desktop_file_name(app: QApplication) -> None:
         )
 
 
+def run_self_test(model_path: str) -> int:
+    """Verifies bundled OpenSlide, icon asset, and ONNX detector without opening a window."""
+    try:
+        logger.info("OpenSlide library version: %s", openslide.__library_version__)
+        icon_file = resource_path(APP_ICON_FILE)
+        if not icon_file.is_file():
+            raise FileNotFoundError(f"Bundled icon missing: {icon_file}")
+        detector = OnnxEosinophilDetector(model_path, BASE_TENSOR_EXTRACTION_CONFIDENCE)
+        logger.info(
+            "Self-test passed (provider: %s)",
+            describe_provider(detector.active_provider),
+        )
+        return 0
+    except Exception:
+        logger.exception("Self-test failed")
+        return 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="EsophaScope: Digital pathology workstation for esophageal biopsy analysis."
@@ -3868,12 +3879,18 @@ def main() -> None:
         default=str(resource_path(DEFAULT_MODEL_WEIGHTS)),
         help="Path to the exported YOLO detector (*.onnx)",
     )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Verify OpenSlide, bundled assets, and ONNX model loading, then exit.",
+    )
     args = parser.parse_args()
+
+    if args.self_test:
+        sys.exit(run_self_test(args.model_path))
 
     if sys.platform == "win32":
         # Own AppUserModelID so the taskbar shows our icon, not python.exe's.
-        import ctypes
-
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
 
     app = QApplication(sys.argv)
